@@ -381,14 +381,16 @@ class mmdataset:
 		sub=relevant_entry["intervals"]
 		features=relevant_entry["features"]
 
-		#copying and inverting the ref
-		ref_copy=ref.copy()
-		ref_copy[1]=-ref_copy[1]
-		ref_copy=ref_copy[::-1]
-		sub_copy=sub.copy()
-		sub_copy[:,0]=-sub_copy[:,0]
-		#finding where intersect happens
-		where_intersect=(numpy.all((sub_copy-ref_copy)>(-epsilon),axis=1)==True)
+		if "max_ends" in relevant_entry and ref[0]<=ref[1]:
+			# Keep touching intervals for the existing epsilon check below.
+			lo=relevant_entry["max_ends"].searchsorted(ref[0]-epsilon,side="left")
+			hi=relevant_entry["starts"].searchsorted(ref[1]+epsilon,side="right")
+			sub=sub[lo:hi]
+			features=features[lo:hi]
+
+		# Compare opposite endpoints without copying and negating both arrays.
+		# Slices preserve array-to-array promotion for mixed precision on NumPy 1.x.
+		where_intersect=(ref[1:2]-sub[:,0]>-epsilon) & (sub[:,1]-ref[:1]>-epsilon)
 		intersectors=sub[where_intersect,:]
 		intersectors=numpy.concatenate([numpy.maximum(intersectors[:,0],ref[0])[:,None],numpy.minimum(intersectors[:,1],ref[1])[:,None]],axis=1)
 		intersectors_features=features[where_intersect,:]
@@ -436,5 +438,10 @@ class mmdataset:
 				relevant_entries_np[otherseq_key][key]={}
 				relevant_entries_np[otherseq_key][key]["intervals"]=relev_intervals_np
 				relevant_entries_np[otherseq_key][key]["features"]=relev_features_np
+				# Starts are sorted, but nested intervals can have decreasing ends.
+				# A prefix maximum lets us skip only rows known to end too early.
+				if relev_intervals_np.dtype.kind=="f" and numpy.isfinite(relev_intervals_np).all():
+					relevant_entries_np[otherseq_key][key]["starts"]=numpy.ascontiguousarray(relev_intervals_np[:,0])
+					relevant_entries_np[otherseq_key][key]["max_ends"]=numpy.maximum.accumulate(relev_intervals_np[:,1])
 			log.status("Pre-alignment done for <%s> ..."%otherseq_key)
 		return relevant_entries_np
