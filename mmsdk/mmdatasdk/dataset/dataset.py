@@ -1,4 +1,5 @@
 from mmsdk.mmdatasdk import log, computational_sequence
+import copy
 import sys
 import numpy
 import time
@@ -119,6 +120,18 @@ class mmdataset:
 		for key,compseq in self.computational_sequences.items():
 			compseq._remove_id(entry_id,purge=purge)
 
+	def __copy_for_transform(self):
+		# Unification deletes entries. Give it independent mappings without
+		# copying the feature arrays or any open HDF5 handles.
+		target=copy.copy(self)
+		target.computational_sequences={}
+		for name,seq in self.computational_sequences.items():
+			working=copy.copy(seq)
+			working.data=dict(seq.data)
+			working.metadata=copy.deepcopy(seq.metadata)
+			target.computational_sequences[name]=working
+		return target
+
 	def align(self,reference,collapse_functions=None,replace=True):
 		aligned_output={}
 
@@ -126,13 +139,14 @@ class mmdataset:
 			aligned_output[sequence_name]={}
 		if reference not in self.computational_sequences.keys():
 			log.error("Computational sequence <%s> does not exist in dataset"%reference,error=True)
-		refseq=self.computational_sequences[reference].data
+		target=self if replace else self.__copy_for_transform()
+		refseq=target.computational_sequences[reference].data
 		#unifying the dataset, removing any entries that are not in the reference computational sequence
-		self.unify()
+		target.unify()
 
 		#building the relevant entries to the reference - what we do in this section is simply removing all the [] from the entry ids and populating them into a new dictionary
 		log.status("Pre-alignment based on <%s> computational sequence started ..."%reference)
-		relevant_entries=self.__get_relevant_entries(reference)
+		relevant_entries=target.__get_relevant_entries(reference)
 		log.status("Alignment starting ...")
 
 		pbar = log.progress_bar(total=len(refseq.keys()),unit=" Computational Sequence Entries",leave=False)
@@ -154,6 +168,10 @@ class mmdataset:
 						intersects,intersects_features=self.__intersect_and_copy(ref_time,relevant_entries[otherseq_key][entry_key],epsilon)
 					else:
 						intersects,intersects_features=refseq[entry_key]['intervals'][i,:][None,:],refseq[entry_key]['features'][i,:][None,:]
+						if not replace:
+							# The reference slices may be views into the input arrays.
+							intersects=intersects.copy()
+							intersects_features=intersects_features.copy()
 					#there were no intersections between reference and subject computational sequences for the entry
 					if intersects.shape[0] == 0:
 						continue
@@ -170,15 +188,9 @@ class mmdataset:
 			pbar.update(1)
 		pbar.close()
 		log.success("Alignment to <%s> complete."%reference)
-		if replace is True:
-			log.status("Replacing dataset content with aligned computational sequences")
-			self.__set_computational_sequences(aligned_output)
-			return None
-		else:
-			log.status("Creating new dataset with aligned computational sequences")
-			newdataset=mmdataset({})
-			newdataset.__set_computational_sequences(aligned_output,metadata_copy=False)
-			return newdataset
+		target.__set_computational_sequences(aligned_output)
+		if not replace:
+			return target
 
 	def __collapse(self,intervals,features,functions):
 		#we simply collapse the intervals to (1,2) matrix
@@ -198,8 +210,9 @@ class mmdataset:
 		if len(self.keys())==0:
 			log.error("The dataset contains no computational sequences ... Exiting!",error=True)
 
-		self.hard_unify()
-		all_keys=list(self[list(self.keys())[0]].keys())
+		target=self if replace else self.__copy_for_transform()
+		target.hard_unify()
+		all_keys=list(target[list(self.keys())[0]].keys())
 
 		if len(all_keys)==0:
 			log.error("No entries in computational sequences or removed during unify ... Exiting!")
@@ -216,21 +229,15 @@ class mmdataset:
 		for key in unique_unnumbered_entries.keys():
 			unique_unnumbered_entries[key].sort()
 			for cs_key in reverted_dataset.keys():
-				intervals=numpy.concatenate([self[cs_key][str('%s[%d]'%(key,i))]["intervals"] for i in unique_unnumbered_entries[key]],axis=0)
-				features=numpy.concatenate([self[cs_key][str('%s[%d]'%(key,i))]["features"] for i in unique_unnumbered_entries[key]],axis=0)
+				intervals=numpy.concatenate([target[cs_key][str('%s[%d]'%(key,i))]["intervals"] for i in unique_unnumbered_entries[key]],axis=0)
+				features=numpy.concatenate([target[cs_key][str('%s[%d]'%(key,i))]["features"] for i in unique_unnumbered_entries[key]],axis=0)
 				reverted_dataset[cs_key][key]={"intervals":intervals,"features":features}
 			pbar.update(1)
 		pbar.close()
 		log.success("Reversion completed ...")
-		if replace is True:
-			log.status("Replacing dataset content with reverted computational sequences")
-			self.__set_computational_sequences(reverted_dataset)
-			return None
-		else:
-			log.status("Creating new dataset with reverted computational sequences")
-			newdataset=mmdataset({})
-			newdataset.__set_computational_sequences(reverted_dataset,metadata_copy=False)
-			return newdataset	
+		target.__set_computational_sequences(reverted_dataset)
+		if not replace:
+			return target
 
 	def impute(self,ref_key,imputation_fn=numpy.zeros):
 		log.status("Imputation called with function: %s ..."%str(imputation_fn.__name__))
