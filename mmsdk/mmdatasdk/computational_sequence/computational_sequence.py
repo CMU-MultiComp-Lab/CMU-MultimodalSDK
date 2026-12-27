@@ -54,7 +54,8 @@ class computational_sequence():
 			if entry_id in list(self.data.keys()):
 				del self.data[entry_id]
 		elif purge==True:
-			keys_to_del=[key for key in list(self.keys()) if key[:len(entry_id)]==entry_id]
+			# An ID can be a prefix of another video ID. Only purge its own segments.
+			keys_to_del=[key for key in self.keys() if key==entry_id or key.startswith(entry_id+"[")]
 			for key_to_del in keys_to_del:
 				del self.data[key_to_del]
 		else:
